@@ -1,69 +1,56 @@
-// Day 3: SIMT Execution, Warps, Divergence and Latency Hiding
-// Goal: large vector addition with timing, then BGR->grayscale conversion.
+// Load a BMP, add 1 to every pixel on the GPU, save the result as output.bmp,
+// and check it on the host. 255 stays 255 rather than wrapping to 0.
 //
-// Build:  ./compile.sh day03/template.cu      (login node, repository root)
-// Run:    sbatch submit.sh template
+//   ./compile.sh common/bmp_example.cu
+//   sbatch submit.sh bmp_example data/camera.bmp
 
 #include <cstdio>
 #include <chrono>
-#include <cuda_runtime.h>
-#include "../common/cuda_check.h"
+#include <iostream>
+#include "cuda_check.h"
+#include "image_io.h"
 
-constexpr int N = 1 << 22;
-
-// TODO 1: vector addition kernel (as in the README code walkthrough).
-__global__ void add_vectors(const double *a, const double *b, double *c, int n)
+__global__ void add_one(unsigned char *img, size_t pitch, int width, int height)
 {
-    // TODO
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height) return;
+
+    unsigned char *row = img + y * pitch;
+	    //row[x] = row[x] ^ 1;
+	    //return;
+
+    if ((x & 1) == 0) {
+	    row[x] = row[x] ^ 1;
+    } else {
+	    //row[x] = 0;//row[x] | 1;
+	    row[x] = row[x] | 1;
+    }
 }
 
-// TODO 2: BGR -> grayscale kernel.
-// Input: interleaved BGR buffer (3 bytes/pixel). Output: 1 byte/pixel grayscale.
-// gray = 0.114*B + 0.587*G + 0.299*R
-__global__ void bgr_to_gray(const unsigned char *bgr, unsigned char *gray,
-                             int width, int height)
+int main(int argc, char **argv)
 {
-    // TODO
-}
+    const char *path = argc > 1 ? argv[1] : "data/camera.bmp";
 
-int main()
-{
-    // --- Part 1: large vector add + timing ---
-    size_t bytes = N * sizeof(double);
-    double *d_A, *d_B, *d_C;
-    CUDA_CHECK(cudaMalloc(&d_A, bytes));
-    CUDA_CHECK(cudaMalloc(&d_B, bytes));
-    CUDA_CHECK(cudaMalloc(&d_C, bytes));
+    image_t in = load_bmp(path);
+    image_t out(in.width, in.height);
 
-    // TODO: initialize d_A, d_B (host buffer + cudaMemcpy, or init kernel)
+    device_image_t<unsigned char> d(in.width, in.height);
+    d.upload(in);
 
-    const int thr_per_blk = 256;
-    const int blk_in_grid = (N + thr_per_blk - 1) / thr_per_blk;
+    const dim3 block(16, 16);
+    const dim3 grid(div_up(in.width, 16), div_up(in.height, 16));
 
-    // Host-side timing with <chrono> (device-side cudaEvent timing comes in Day 6/7).
     auto t0 = std::chrono::high_resolution_clock::now();
-    add_vectors<<<blk_in_grid, thr_per_blk>>>(d_A, d_B, d_C, N);
+
+    add_one<<<grid, block>>>(d.ptr, d.pitch, in.width, in.height);
     CUDA_CHECK_LAST_ERROR();
     CUDA_CHECK(cudaDeviceSynchronize());
     auto t1 = std::chrono::high_resolution_clock::now();
-
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    printf("add_vectors: %.3f ms\n", ms);
+    std::cout << "Time: " << ms << std::endl;
 
-    CUDA_CHECK(cudaFree(d_A));
-    CUDA_CHECK(cudaFree(d_B));
-    CUDA_CHECK(cudaFree(d_C));
-
-    // --- Part 2: BGR -> grayscale ---
-    const int width = 256, height = 256;
-    unsigned char *d_bgr, *d_gray;
-    CUDA_CHECK(cudaMalloc(&d_bgr, width * height * 3));
-    CUDA_CHECK(cudaMalloc(&d_gray, width * height));
-
-    // TODO: dim3 block(...), grid(...); bgr_to_gray<<<grid, block>>>(...); CUDA_CHECK_LAST_ERROR();
-
-    CUDA_CHECK(cudaFree(d_bgr));
-    CUDA_CHECK(cudaFree(d_gray));
-
+    d.download(out);
+    save_bmp("output.bmp", out);
     return 0;
 }
