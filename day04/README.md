@@ -96,5 +96,28 @@ Device-ի հիշողության bandwidth-ը հարյուրավոր GB/s-ից �
 3. Ե՞րբ է zero-copy հիշողությունն ավելի արագ, քան տվյալները նախ device պատճենելը։
 4. Unified հիշողությունը կոդից հանում է բացահայտ պատճենը։ Փոխանցումն էլ է վերանո՞ւմ։
 
+## Չափում. host-device փոխանցման bandwidth
+[`transfer_bandwidth.cu`](transfer_bandwidth.cu)-ն նույն բայթերը host-ից device և հակառակ ուղղությամբ տեղափոխում է հինգ եղանակով և ամեն մեկի ժամանակը չափում է `std::chrono::steady_clock`-ով՝ 4 KiB-ից մինչև 256 MiB չափերի համար։
+
+| Սյունակ | Host բուֆեր | Ինչն է չափվում |
+|---|---|---|
+| pageable | `malloc` | `cudaMemcpy`՝ driver-ի միջանկյալ պատճենով |
+| pinned | `cudaMallocHost` | `cudaMemcpy`՝ ուղիղ DMA-ով |
+| zero-copy | `cudaHostAlloc(..., cudaHostAllocMapped)` | copy kernel, որը host-ի հիշողությունը կարդում է (upload) կամ գրում (download) |
+| UM-fault | `cudaMallocManaged` | էջերի տեղափոխում page fault-երով. upload-ում էջերին դիմում է kernel-ը, download-ում՝ CPU-ն (`memcpy`) |
+| UM-prefetch | `cudaMallocManaged` | `cudaMemPrefetchAsync`՝ էջերի տեղափոխում առանց fault-երի |
+
+```bash
+./compile.sh day04/transfer_bandwidth.cu
+sbatch --time=00:02:00 submit_rtx.sh transfer_bandwidth logs/day04_rtx.csv
+sbatch --time=00:02:00 submit_h100.sh transfer_bandwidth logs/day04_h100.csv
+```
+
+CSV ֆայլի անունը պարտադիր չէ։ Ֆայլի ամեն տող մեկ ուղղության, մեկ եղանակի և մեկ չափի արդյունք է. դրանով է կառուցվում Ինքնուրույն աշխատանքի 1-ին կետի գրաֆիկը։ `--time`-ը մեծացված է, քանի որ `submit_*.sh`-ում նշված 30 վայրկյանը կարող է չբավականացնել։
+
+`std::chrono`-ն չափում է ամեն ինչ իր երկու `now()` կանչերի միջև, ուստի GPU-ի աշխատանքը պետք է ավարտված լինի երկրորդ կանչից առաջ. ամեն չափում ավարտվում է `cudaDeviceSynchronize()`-ով։ Դրա գինը մի քանի միկրովայրկյան overhead է ամեն չափման մեջ։ Դա է պատճառը, որ փոքր փոխանցումները ցույց են տալիս շատ ցածր GB/s. դրանք սահմանափակված են latency-ով, ոչ թե bandwidth-ով։ Ծրագիրն առանձին տպում է 4 KiB փոխանցման ժամանակը միկրովայրկյաններով։
+
+Unified հիշողությունը «հիշում է», թե որտեղ են իր էջերը։ Ուստի ամեն չափումից առաջ ծրագիրը, առանց ժամանակը հաշվելու, էջերը վերադարձնում է սկզբնական տեղը. upload-ից առաջ բուֆերում գրում է CPU-ն, download-ից առաջ՝ kernel-ը։ Առանց դրա երկրորդ չափումն էջերն արդեն տեղում կգտներ և ոչինչ չէր չափի։
+
 ## Կոդի template
 Տես [`template.cu`](template.cu)։
