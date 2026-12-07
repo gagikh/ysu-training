@@ -5,4 +5,4 @@
 # nvcc -arch=sm_90 "$1" -o "$(basename "${1%.cu}")" #-lcublas -lnppc -lnppif
 
 # RTX A6000
-nvcc -arch=sm_86 "$1" -o "$(basename "${1%.cu}")" #-lcublas -lnppc -lnppif
+nvcc -I./common -arch=sm_86 "$1" -o "$(basename "${1%.cu}")" #-lcublas -lnppc -lnppif
