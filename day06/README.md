@@ -11,7 +11,8 @@
 - Cache line-ը 128 բայթ է, sector-ը՝ 32 բայթ։ Warp-ի դիմումը վերածվում է որոշակի քանակի sector-ների
 - Coalescing՝ մեկ request-ի sector-ների քանակի նվազեցում
 - L1-ն ամեն SM-ում է, L2-ը՝ ընդհանուր ամբողջ չիպի համար։ Global memory-ի atomic-ները կատարվում են L2-ում
-- LRU-ին մոտ դուրս մղման կանոն և cache operator-ներ՝ `__ldg`, `__ldcs`, `__stcs`, `__ldlu`
+- LRU-ին մոտ դուրս մղման կանոն և cache operator-ներ՝ `__ldg`, `__ldcg`, `__ldcs`, `__stcs`, `__ldlu`
+- Persisting L2 և access policy window՝ տաք տվյալները stream-ից պաշտպանելու միջոց
 - Thread coarsening-ի և occupancy-ի փոխզիջումը
 - Memory-bound և compute-bound kernel-ներ, հասած bandwidth-ը՝ որպես peak-ի մաս
 
@@ -26,7 +27,13 @@
 
 **Cache operator** — Հրամանի մակարդակի ցուցում այն մասին, թե load-ը կամ store-ն ինչպես օգտագործի cache-երը։ `__ldg`՝ load միայն կարդալու համար նախատեսված cache-ի ճանապարհով, `__ldcs`՝ streaming load, որի տողը cache-ից դուրս է մղվում առաջինը, `__stcs`՝ streaming store, `__ldlu`՝ վերջին օգտագործման load, որից հետո տողը հեռացվում է cache-ից։
 
-**LRU** — Least recently used. Դուրս մղման կանոն, որով cache-ից հեռացվում է ամենավաղուց չօգտագործված տողը։ Իրական cache-երն այս կանոնին հետևում են մոտավորապես։
+**LRU** — Least recently used. Դուրս մղման կանոն, որով cache-ից հեռացվում է ամենավաղուց չօգտագործված տողը։ Իրական cache-երն այս կանոնին հետևում են մոտավորապես։ LRU-ի թույլ կետը ցիկլային անցումն է cache-ից փոքր-ինչ մեծ տվյալների վրա. ամեն տող դուրս է մղվում հենց այն պահից առաջ, երբ այն նորից պետք է, և hit-երի քանակը զրո է։
+
+**Working set** — Այն տվյալների ծավալը, որոնց kernel-ը դիմում է նորից ու նորից։ Քանի դեռ working set-ը տեղավորվում է cache-ում, կրկնվող դիմումները սպասարկվում են cache-ից։
+
+**Persisting L2** — L2-ի առանձնացված մաս (compute capability 8.0 և ավելի), որի տողերը սովորական տողերը չեն կարող դուրս մղել։ Չափը տրվում է `cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, ...)`-ով։
+
+**Access policy window** — Հասցեների տիրույթ, որը կցվում է stream-ին։ Այդ stream-ի kernel-ների դիմումները տիրույթի ներսում ստանում են persisting հատկությունը (`hitRatio` մասով), իսկ մնացածը՝ streaming կամ սովորական։
 
 **Thread coarsening** — Ամեն thread մշակում է մեկի փոխարեն մի քանի ելքային տարր։ Արդյունքում մեկ thread-ի հաստատուն ծախսերը (ինդեքսի հաշվարկ, սահմանների ստուգում, shared memory-ի tile-ի բեռնում) կատարվում են մեկ անգամ և բաշխվում են մի քանի տարրի վրա։ Grid-stride loop-ը coarsening-ը գրելու այն ձևն է, որը չի խախտում coalescing-ը։ Coarsening-ը նվազեցնում է occupancy-ն, ուստի արդյունքը պետք է չափել։
 
@@ -61,7 +68,16 @@ float         __ldlu(const float *ptr);
 void __stcs(unsigned char *ptr, unsigned char value);
 void __stcs(float *ptr, float value);
 
+// Load միայն L2-ի ճանապարհով, L1-ը շրջանցվում է
+uint4 __ldcg(const uint4 *ptr);
+
 // Նույն ֆունկցիաները կան նաև int-ի, double-ի և վեկտորային տիպերի համար
+
+// Persisting L2. L2-ի առանձնացված մասի չափը, stream-ի access policy window-ը և դրանց չեղարկումը
+cudaError_t cudaDeviceSetLimit(cudaLimitPersistingL2CacheSize, size_t bytes);
+cudaError_t cudaStreamSetAttribute(cudaStream_t stream, cudaStreamAttributeAccessPolicyWindow,
+                                   const cudaStreamAttrValue *value);
+cudaError_t cudaCtxResetPersistingL2Cache(void);
 
 // Օր 2-ի ֆունկցիան՝ template-ի TODO 3-ի համար
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int *numBlocks, const void *func,
@@ -91,6 +107,27 @@ Padding-ը (Օր 5) հեռացնում է bank conflict-ները մեկ լրաց
 
 Քայլ առ քայլ տարբերակը, որտեղ հարցումները կարելի է ուղարկել ձեռքով, [`memory_animations.html`](memory_animations.html) ֆայլում է։ Ֆայլը պետք է բացել browser-ով տեղական պատճենից։
 
+## Օրինակ. cache-ի աշխատանքը և դրա կառավարումը
+Գծապատկերները ցույց են տալիս, թե որտեղ են cache-երը, բայց ոչ թե ինչպես են դրանք որոշում, թե ինչ պահել։ [`cache_control.cu`](cache_control.cu)-ն ցույց է տալիս դա թվերով։
+
+```bash
+./compile.sh day06/cache_control.cu
+sbatch --time=00:02:00 submit_rtx.sh cache_control
+```
+
+**Փորձ 1. որտեղ է ավարտվում L2-ը, և ինչ է անում LRU-ն դրա սահմանին։** Kernel-ը նորից ու նորից կարդում է S բայթանոց բուֆեր՝ S-ը L2-ի 1/32-ից մինչև 4 անգամ։ Ամեն S-ի համար ծրագիրը տպում է չափված bandwidth-ը և L2-ի ծրագրային մոդելի կանխատեսումը (16-way, 128 բայթ տող)՝ մեկ անգամ LRU-ով, մեկ անգամ պատահական դուրս մղմամբ։ LRU մոդելում S = 1.1 x L2-ի դեպքում hit-երը զրո են, իսկ պատահական դուրս մղման դեպքում՝ մոտ 83 տոկոս, և նվազում են աստիճանաբար։ Չափումների երկու սյունակ կա. `__ldcg`-ով (միայն L2) և սովորական load-ով (L1 և L2)։
+
+**Փորձ 2. ինչպես պաշտպանել «տաք» տվյալները stream-ից։** L2-ի կեսի չափով «տաք» բուֆերը (lookup table, կշիռներ) կարդացվում է L2-ից 4 անգամ մեծ «stream»-ից հետո, որը կարդացվում է մեկ անգամ։ LRU-ն պահում է վերջին օգտագործվածը, այսինքն՝ stream-ը, ուստի տաք բուֆերն ամեն անգամ գալիս է DRAM-ից։ Համեմատվում են երեք տարբերակ. stream-ը կարդալ սովորական `__ldcg`-ով, `__ldcs`-ով (evict-first) և տաք բուֆերը նշել persisting access policy window-ով։ Ժամանակը չափվում է միայն տաք բուֆերը կարդալու համար։
+
+**40 րոպեի պլան։**
+1. (10 րոպե) LRU-ն տախտակին. 4 տողանոց cache և 5 տողի ցիկլային անցում։ Ուսանողները քայլ առ քայլ հետևում են և տեսնում, որ hit չկա։ Նույնը պատահական դուրս մղման դեպքում։
+2. (5 րոպե) Կանխատեսում. ամեն մեկը թղթի վրա գծում է Փորձ 1-ի `ld.cg` սյունակը՝ կախված S/L2-ից։
+3. (10 րոպե) Գործարկում և քննարկում. իրական L2-ը կտրուկ է ընկնում, թե աստիճանաբար։ Ինչու՞ է `ld` սյունակը մնում արագ L2-ից մեծ S-երի դեպքում (տես առաջին տողում բոլոր SM-ների L1-ի ընդհանուր ծավալը)։
+4. (10 րոպե) Փորձ 2. կանխատեսել չորս թիվը, ապա գործարկել։ Ինչ է անում `hitRatio`-ն և ինչու է պետք չեղարկել persisting կարգավորումները։
+5. (5 րոպե) Կապը Օր 5-ի և այս օրվա kernel-ների հետ. որտեղ են տաք տվյալները, և որտեղ՝ stream-ը։
+
+Իրական L2-ը հասցեները բաշխում է set-երի և slice-երի միջև hash-ով, իսկ դրա դուրս մղման կանոնը հրապարակված չէ, ուստի մոդելը միայն ցույց է տալիս, թե ինչ կաներ դասական LRU cache-ը։ H100-ի L2-ը բաղկացած է երկու մասից, և սահմանը կարող է երևալ L2-ի ամբողջ ծավալից շուտ։
+
 ## Գրականություն
 - [CUDA C Programming Guide](https://docs.nvidia.com/cuda/archive/12.8.0/pdf/CUDA_C_Programming_Guide.pdf) — 8. Performance Guidelines
 - CUDA C++ Best Practices Guide — Coalesced Access to Global Memory, L2 Cache
@@ -99,15 +136,20 @@ Padding-ը (Օր 5) հեռացնում է bank conflict-ները մեկ լրաց
 - [`PERFORMANCE.md`](../PERFORMANCE.md) — որ օպտիմալացումները և ինչ հերթականությամբ փորձել
 
 ## Լաբորատոր առաջադրանք
-Օր 5-ի ֆիլտրն օպտիմալացնել այս օրվա բոլոր միջոցներով։ Գրանցել արագությունն օպտիմալացումից առաջ և հետո, ինչպես նաև դրա տոկոսը peak bandwidth-ի նկատմամբ։
+[`cache_control.cu`](cache_control.cu)-ի երկու փորձն էլ կատարել «կանխատեսում, չափում, բացատրություն» սկզբունքով.
+1. Մինչև գործարկելը գծել Փորձ 1-ի `ld.cg` սյունակը և գրել Փորձ 2-ի չորս թվերի հերթականությունը։
+2. Գործարկել RTX A6000-ի և H100-ի վրա և համեմատել կանխատեսման հետ։ Որտեղ է L2-ի սահմանը երկու GPU-ի համար։
+3. Մեկ հիպոթեզ ստուգել Nsight Compute-ով. `ncu --kernel-name regex:read_kernel --metrics lts__t_sector_hit_rate.pct ./cache_control`։
+4. Տաք բուֆերը դարձնել persisting set-aside-ից մեծ և բացատրել արդյունքը `hitRatio`-ի միջոցով։
 
 ## Ինքնուրույն աշխատանք
-1. Չափել նույն բուֆերին coalesced, strided և պատահական դիմումների bandwidth-ը։ Ամեն դեպքի համար Nsight Compute-ում գրանցել sectors per request-ը։
-2. Ավելացնել `__ldg()` շատ կարդացող kernel-ում և չափել ազդեցությունը։
-3. Tile-ի padding-ը փոխարինել `tile[row][col ^ row]` swizzling-ով և համեմատել Օր 5-ի padded տարբերակի հետ։
-4. Ֆիլտրի ելքը գրել `__stcs`-ով (ելքը գրվում է մեկ անգամ և այլևս չի կարդացվում), իսկ halo-ն կարդալ լռելյայն operator-ով։ Չափել ազդեցությունը։
-5. Կիրառել thread coarsening մեկ kernel-ի վրա՝ մեկ thread-ում մշակելով 2, ապա 4, ապա 8 տարր։ Ամեն քայլում գրանցել ժամանակը և occupancy-ն։
-6. Ձեր լավագույն տարբերակի արագությունն արտահայտել տեսական peak bandwidth-ի տոկոսով։
+1. Օր 5-ի ֆիլտրն օպտիմալացնել այս օրվա միջոցներով ([`template.cu`](template.cu))։ Գրանցել արագությունն օպտիմալացումից առաջ և հետո, ինչպես նաև դրա տոկոսը peak bandwidth-ի նկատմամբ։
+2. Չափել նույն բուֆերին coalesced, strided և պատահական դիմումների bandwidth-ը։ Ամեն դեպքի համար Nsight Compute-ում գրանցել sectors per request-ը։
+3. Ավելացնել `__ldg()` շատ կարդացող kernel-ում և չափել ազդեցությունը։
+4. Tile-ի padding-ը փոխարինել `tile[row][col ^ row]` swizzling-ով և համեմատել Օր 5-ի padded տարբերակի հետ։
+5. Ֆիլտրի ելքը գրել `__stcs`-ով (ելքը գրվում է մեկ անգամ և այլևս չի կարդացվում), իսկ halo-ն կարդալ լռելյայն operator-ով։ Չափել ազդեցությունը։
+6. Կիրառել thread coarsening մեկ kernel-ի վրա՝ մեկ thread-ում մշակելով 2, ապա 4, ապա 8 տարր։ Ամեն քայլում գրանցել ժամանակը և occupancy-ն։
+7. Ձեր լավագույն տարբերակի արագությունն արտահայտել տեսական peak bandwidth-ի տոկոսով։
 
 ## Ինքնաստուգում
 Պատասխանները տրված չեն։
