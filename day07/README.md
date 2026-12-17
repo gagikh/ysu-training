@@ -109,18 +109,54 @@ cudaError_t cudaMemset(void *devPtr, int value, size_t count);
 Shuffle-ները տվյալները տեղափոխում են ռեգիստրից ռեգիստր՝ ընդհանրապես չդիմելով հիշողությանը։ Այդ պատճառով դրանք ավելի արագ են, քան shared memory-ով reduction-ը։ Նույն պատճառով այդ առավելությունը վերանում է, երբ տվյալներն այլևս չեն տեղավորվում warp-ի ռեգիստրներում։
 
 ## Պատկեր
-![Warp shuffle reduction 8 lane-ի վրա. ամեն քայլում offset-ը կիսվում է (4, 2, 1)՝ __shfl_down_sync-ով, մինչև lane 0-ում մնում է ընդհանուր գումարը](warp_reduction.svg)
+Ամեն պատկերում ցույց է տրված warp-ի բոլոր 32 lane-երը։ Վերևի տողում ամեն lane-ի `v`-ն է, ներքևի տողում՝ այն արժեքը, որը lane-ը ստանում է։ Ամեն արժեք պահպանում է իր գույնը, ուստի սլաքով կարելի է հետևել, թե որ lane-ից որ lane է այն գնում։ Մոխրագույն կետագծով սլաքը նշանակում է, որ lane-ն աղբյուր չունի և պահում է իր սեփական `v`-ն։
 
-`__shfl_down_sync`-ը թույլ է տալիս lane-ին կարդալ արժեքն ուղիղ այլ lane-ի ռեգիստրից՝ առանց shared memory-ի և առանց `__syncthreads()`-ի։ Ամեն քայլում offset-ը կիսելով՝ 32 արժեքը գումարվում են հինգ քայլում, և արդյունքը մնում է lane 0-ում։ Ամբողջ warp-ի համար offset-ներն են 16, 8, 4, 2, 1։
+### Shuffle-ի չորս ձևը
+![__shfl_down_sync d = 4-ով. lane i-ն ստանում է lane i + 4-ի արժեքը, իսկ 28-31 lane-երն աղբյուր չունեն և պահում են իրենց v-ն](shfl_down_sync.svg)
+
+`__shfl_down_sync(mask, v, d)`. lane `i`-ն ստանում է lane `i + d`-ի արժեքը, այսինքն՝ արժեքները շարժվում են դեպի ավելի փոքր համարի lane-եր։ Վերջին `d` lane-երն աղբյուր չունեն և պահում են իրենց արժեքը։ Reduction-ում գումարն այսպես հավաքվում է lane 0-ում։
+
+![__shfl_up_sync d = 4-ով. lane i-ն ստանում է lane i - 4-ի արժեքը, իսկ 0-3 lane-երը պահում են իրենց v-ն](shfl_up_sync.svg)
+
+`__shfl_up_sync(mask, v, d)`. lane `i`-ն ստանում է lane `i - d`-ի արժեքը, և արժեքները շարժվում են դեպի ավելի մեծ համարի lane-եր։ Առաջին `d` lane-երն աղբյուր չունեն։ Սա scan-ի հիմքն է. ամեն lane գումարում է իրենից ցածր գտնվողը։
+
+![__shfl_xor_sync laneMask = 4-ով. lane i-ն և lane i ^ 4-ը փոխանակում են արժեքները. 0-ն 4-ի հետ, 1-ը 5-ի հետ և այլն](shfl_xor_sync.svg)
+
+`__shfl_xor_sync(mask, v, laneMask)`. lane `i`-ն և lane `i ^ laneMask`-ը փոխանակում են արժեքները։ Աղբյուր չունեցող lane չկա. ամեն lane և՛ ուղարկում է, և՛ ստանում։ Այդ պատճառով xor-ով reduction-ից հետո գումարն ունեն բոլոր lane-երը (butterfly)։
+
+![__shfl_sync. վերևում բոլոր lane-երը կարդում են lane 5-ը (broadcast), ներքևում 4 lane-անոց ամեն խումբ կարդում է իր առաջին lane-ը](shfl_sync.svg)
+
+`__shfl_sync(mask, v, srcLane)`. ամեն lane ինքն է ընտրում, թե որ lane-ից կարդալ։ Եթե `srcLane`-ը բոլորի համար նույնն է, սա broadcast է։ Եթե տարբեր է, ցանկացած դասավորություն է հնարավոր, և մի քանի lane կարող են կարդալ նույն աղբյուրը։
+
+### Reduction և scan քայլ առ քայլ
+Երեք պատկերում էլ ամեն lane սկսում է 1-ով, ուստի ամեն արժեք ցույց է տալիս, թե քանի lane է այն ընդգրկում։ [`warp_reduce_scan.cu`](warp_reduce_scan.cu)-ն տպում է նույն աղյուսակները։
+
+![Գումար __shfl_down_sync-ով. d = 16, 8, 4, 2, 1 քայլերից հետո lane 0-ում 32 է, իսկ մնացած lane-երի արժեքներն այլևս չեն օգտագործվում](warp_reduce_down.svg)
+
+`__shfl_down_sync`-ով reduction. ամեն քայլում օգտակար lane-երի քանակը կիսվում է։ Մնացած lane-երը նույնպես հաշվում են, բայց դրանց արդյունքը չի օգտագործվում (կետագծով տուփեր)։ Հինգ քայլից հետո գումարը lane 0-ում է։
+
+![Գումար __shfl_xor_sync-ով. mask = 16, 8, 4, 2, 1 քայլերից հետո բոլոր lane-երում 32 է](warp_reduce_xor.svg)
+
+`__shfl_xor_sync`-ով reduction. նույն հինգ քայլը, բայց ոչ մի աշխատանք չի կորչում, և վերջում գումարն ունեն բոլոր lane-երը։ Սա պետք է, երբ արդյունքով շարունակում է աշխատել ամբողջ warp-ը (օրինակ՝ միջինը հանել ամեն արժեքից), և հետագա broadcast-ը պետք չէ։
+
+![Prefix sum __shfl_up_sync-ով. d = 1, 2, 4, 8, 16 քայլերից հետո lane i-ում i + 1 է (inclusive), իսկ ևս մեկ shuffle-ից հետո՝ i (exclusive)](warp_scan_up.svg)
+
+`__shfl_up_sync`-ով scan (Kogge-Stone). ամեն քայլում lane `i`-ն գումարում է lane `i - d`-ի արժեքը, եթե այդպիսին կա, և `d`-ն կրկնապատկվում է։ Հինգ քայլից հետո lane `i`-ն պահում է `v[0] + ... + v[i]` (inclusive scan)։ Exclusive scan-ը (`v[0] + ... + v[i-1]`) ստացվում է ևս մեկ `__shfl_up_sync`-ով 1-ով, իսկ lane 0-ը ստանում է 0։
 
 ![__ballot_sync-ը warp-ի 32 բուլյան պայմանները հավաքում է մեկ 32-բիթանոց mask-ում՝ մեկ բիթ ամեն lane-ի համար](warp_ballot.svg)
 
 `__ballot_sync`-ը «որ lane-երն են բավարարում այս պայմանին» հարցի պատասխանը դարձնում է մեկ 32-բիթանոց ամբողջ թիվ, որը ստանում է ամեն lane։ N-րդ բիթը 1 է այն և միայն այն դեպքում, երբ N-րդ lane-ի պայմանը ճիշտ է։ `__popc`-ի հետ միասին այն մեկ հրամանով հաշվում է այդ lane-երի քանակը։ `__activemask`-ը և `__syncwarp`-ն օգտագործում են lane-երի նույն 32-բիթանոց mask-ը։
 
-## Անիմացիա
-![8 lane երեք shuffle intrinsic-ի դեպքում. __shfl_down_sync, որտեղ lane i-ն կարդում է lane i+1-ից, __shfl_up_sync, որտեղ lane i-ն կարդում է lane i-1-ից, և __shfl_xor_sync, որտեղ lane-երը զույգերով փոխանակում են արժեքները](warp_shuffle_intrinsics.svg)
+## Օրինակ. reduction, scan և պատկերի միջինը
+[`warp_reduce_scan.cu`](warp_reduce_scan.cu)-ն պարունակում է չորս ֆունկցիա, որոնք կարելի է օգտագործել այլ kernel-ներում. `warp_sum_down` (գումարը lane 0-ում), `warp_sum_xor` (գումարը բոլոր lane-երում), `warp_scan_inclusive` և `warp_scan_exclusive`։
 
-Նույն ութ lane-ն երեք տարբեր intrinsic-ի դեպքում։ `__shfl_down_sync`-ը և `__shfl_up_sync`-ն արժեքները տեղաշարժում են մեկ ուղղությամբ՝ ֆիքսված offset-ով։ `__shfl_xor_sync`-ն արժեքները փոխանակում է lane-երի զույգերի միջև (`i` և `i ^ laneMask`), ուստի մեկ հրամանով ամեն lane և՛ ուղարկում է, և՛ ստանում։ Այդ պատճառով այն օգտագործվում է butterfly reduction-ում։
+1. Առաջին մասն աշխատեցնում է մեկ warp և պահում է ամեն քայլի արդյունքը, ուստի ծրագիրը տպում է նույն աղյուսակները, ինչ վերևի պատկերները։ Ապա չորս ֆունկցիան ստուգվում են host-ում պատահական մուտքի վրա։
+2. Երկրորդ մասը հաշվում է պատկերի պիքսելների միջինը երեք մակարդակով. ամեն thread գումարում է իր պիքսելները, ամեն warp գումարում է իր thread-երի արդյունքները shuffle-ներով, ամեն block գումարում է իր warp-երի արդյունքները shared memory-ով։ Վերջում ամեն block կատարում է մեկ `atomicAdd`, ոչ թե ամեն պիքսել։
+
+```bash
+./compile.sh day07/warp_reduce_scan.cu
+sbatch submit_rtx.sh warp_reduce_scan data/camera.bmp
+```
 
 ## Գրականություն
 - [CUDA C Programming Guide](https://docs.nvidia.com/cuda/archive/12.8.0/pdf/CUDA_C_Programming_Guide.pdf) — 10.22. Warp Shuffle Functions · 10.14. Atomic Functions · 11. Cooperative Groups
@@ -128,7 +164,7 @@ Shuffle-ները տվյալները տեղափոխում են ռեգիստրից
 - CUB-ի device-wide reduction և scan՝ https://nvidia.github.io/cccl/cub/
 
 ## Լաբորատոր առաջադրանք
-Հաշվել իրական պատկերի պիքսելների միջին արժեքը warp reduction-ով և `atomicAdd`-ով։ Ապա կառուցել 256 bin-անոց histogram երկու եղանակով՝ global atomic-ներով և shared memory-ում privatisation-ով։
+Գործարկել [`warp_reduce_scan.cu`](warp_reduce_scan.cu)-ն և համեմատել տպված աղյուսակները պատկերների հետ։ Պատկերի միջինի kernel-ում `warp_sum_down`-ը փոխարինել `warp_sum_xor`-ով և բացատրել, թե ինչը կարելի է պարզեցնել։ Ապա կառուցել 256 bin-անոց histogram երկու եղանակով՝ global atomic-ներով և shared memory-ում privatisation-ով։
 
 ## Ինքնուրույն աշխատանք
 1. Իրականացնել գումարման reduction warp-ի ներսում `__shfl_down_sync`-ով։ Արդյունքը ստուգել host-ի ցիկլով `n = 1024` մեկերով լցված զանգվածի վրա. այն պետք է ճշգրիտ հավասար լինի `n`-ի։
